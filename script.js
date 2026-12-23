@@ -766,7 +766,7 @@
     pos.textContent=(i+1)+' / '+total;
     fill.style.width=((i+1)/total*100)+'%';
     onEnter(slides[i].id);
-    window.scrollTo(0,0);
+    window.scrollTo(0,0);after();
     if(push!==false){try{history.replaceState(null,'','#'+(i+1));}catch(e){}}
   }
   back.addEventListener('click',function(){show(i-1)});
@@ -1098,6 +1098,192 @@
     }
     if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(txt).then(done,fallback)}else{fallback()}
   });
+
+
+  /* ================= interface layer: chat dressing, medals, locking, sound. The drill data and scoring above are unchanged. ================= */
+  var KEY='saa-lab-sound',actx=null,started=false,muted=false;
+  try{muted=localStorage.getItem(KEY)==='off'}catch(e){}
+  /* each note: [frequency, start, length, wave, end frequency] */
+  var SND={
+    tap:[[520,0,.05,'triangle']],
+    next:[[440,0,.07,'sine'],[660,.06,.09,'sine']],
+    back:[[520,0,.07,'sine'],[350,.06,.09,'sine']],
+    correct:[[660,0,.09,'triangle'],[990,.08,.14,'triangle']],
+    wrong:[[220,0,.14,'sawtooth',180],[165,.13,.2,'sawtooth',130]],
+    flip:[[300,0,.14,'sine',900]],
+    reveal:[[500,0,.1,'sine'],[750,.08,.1,'sine'],[1000,.16,.18,'sine']],
+    lock:[[180,0,.06,'square'],[120,.07,.09,'square']],
+    copy:[[900,0,.04,'square'],[1200,.06,.05,'square']],
+    stamp:[[140,0,.12,'square',60]],
+    win:[[523,0,.14,'triangle'],[659,.12,.14,'triangle'],[784,.24,.14,'triangle'],[1047,.36,.4,'triangle']]
+  };
+  function play(name,delay){
+    if(muted||!started)return;
+    var AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;
+    if(!actx)actx=new AC();
+    if(actx.state==='suspended')actx.resume();
+    var t0=actx.currentTime+(delay||0);
+    SND[name].forEach(function(v){
+      var o=actx.createOscillator(),g=actx.createGain(),s=t0+v[1];
+      o.type=v[3];o.frequency.setValueAtTime(v[0],s);
+      if(v[4])o.frequency.exponentialRampToValueAtTime(v[4],s+v[2]);
+      g.gain.setValueAtTime(v[3]==='square'||v[3]==='sawtooth'?.04:.1,s);
+      g.gain.exponentialRampToValueAtTime(.001,s+v[2]);
+      o.connect(g);g.connect(actx.destination);o.start(s);o.stop(s+v[2]+.02);
+    });
+  }
+  function paintSound(){
+    var b=$('soundBtn');
+    b.setAttribute('aria-pressed',muted?'false':'true');
+    b.setAttribute('aria-label',muted?'Sound effects off. Tap to turn on':'Sound effects on. Tap to mute');
+    b.querySelector('use').setAttribute('href',muted?'#i-mute':'#i-sound');
+  }
+  $('soundBtn').addEventListener('click',function(){muted=!muted;try{localStorage.setItem(KEY,muted?'off':'on')}catch(e){}paintSound();play('tap')});
+  paintSound();
+
+  function chip(text){var b=el('button','chip',text);b.type='button';return b}
+
+  /* the bot's face changes with the verdict */
+  var NS='http://www.w3.org/2000/svg';
+  function shape(svg,tag,attrs){var e=document.createElementNS(NS,tag);for(var k in attrs)e.setAttribute(k,attrs[k]);svg.appendChild(e)}
+  function face(mood){
+    var s=document.createElementNS(NS,'svg');s.setAttribute('class','face-bot');s.setAttribute('viewBox','0 0 36 36');s.setAttribute('aria-hidden','true');
+    var col=mood==='ok'?'#4FE0A8':mood==='no'?'#FF8A80':mood==='part'?'#FFC168':'#5B76FF';
+    shape(s,'circle',{cx:18,cy:18,r:17,fill:col});
+    shape(s,'rect',{x:8,y:11,width:20,height:16,rx:6,fill:'#F6F4EF'});
+    shape(s,'circle',{cx:14,cy:17,r:2.2,fill:'#080D24'});shape(s,'circle',{cx:22,cy:17,r:2.2,fill:'#080D24'});
+    shape(s,'path',{d:mood==='ok'?'M13 21q5 5 10 0':mood==='no'?'M13 24q5-4 10 0':'M14 23h8',fill:'none',stroke:'#080D24','stroke-width':1.8,'stroke-linecap':'round'});
+    return s;
+  }
+
+  /* dress each new chat message as the bot adds it */
+  function decorate(node){
+    if(node.nodeType!==1)return;
+    if(node.classList.contains('bub')){
+      var mood=['ok','part','no'].filter(function(m){return node.classList.contains(m)})[0];
+      if(node.classList.contains('bot')){
+        node.insertBefore(face(mood),node.firstChild);
+        if(mood){play(mood==='ok'?'correct':'wrong',.05);play('stamp',.3)}
+      }
+      /* mix the order of the next-move choices, so the answer is not always in the same place */
+      var w=node.querySelector('.opts'),q=node.querySelector('p');
+      if(w&&q&&q.textContent.indexOf('Question 2')===0){
+        var a=[].slice.call(w.children);
+        for(var k=a.length-1;k>0;k--){var j=Math.floor(Math.random()*(k+1)),t=a[k];a[k]=a[j];a[j]=t}
+        a.forEach(function(o){w.appendChild(o)});
+      }
+    }
+  }
+  /* the skip reason becomes tap chips; the hidden dropdown still holds the value */
+  function chipSkip(box){
+    var sel=box.querySelector('select');if(!sel||sel.classList.contains('sr'))return;
+    var wrap=el('div','chips');wrap.setAttribute('role','group');wrap.setAttribute('aria-label','Reason for skipping');
+    [].slice.call(sel.options).forEach(function(o){
+      var b=chip(o.value);b.setAttribute('aria-pressed',String(sel.value===o.value));
+      b.addEventListener('click',function(){sel.value=o.value;[].forEach.call(wrap.children,function(x){x.setAttribute('aria-pressed',String(x===b))});play('tap')});
+      wrap.appendChild(b);
+    });
+    sel.classList.add('sr');sel.tabIndex=-1;sel.setAttribute('aria-hidden','true');
+    box.insertBefore(wrap,sel);
+  }
+  if(window.MutationObserver){
+    [0,1,2,3].forEach(function(c){
+      new MutationObserver(function(list){
+        list.forEach(function(m){[].forEach.call(m.addedNodes,function(node){
+          if(node.parentNode===boxOf(c))decorate(node);
+          if(node.nodeType===1&&node.classList.contains('skipbox'))chipSkip(node);
+        })});
+        refresh();
+      }).observe(boxOf(c),{childList:true,subtree:true});
+    });
+  }
+
+  /* thought starters on the reflection page; typing still works */
+  var THOUGHTS=[
+    ['Health details, because they hide in notes','Confidential work, because it looks ordinary','People\'s records, because lists feel harmless'],
+    ['Names and numbers. I would add the note where the rule says','Money details. I would add it to the job card note or form','Everything private. I would ask where to write it'],
+    ['My supervisor or instructor','My project guide or teacher','I need to find out']
+  ];
+  [].forEach.call($('s10').querySelectorAll('textarea'),function(ta,k){
+    var box=el('div','chips');box.setAttribute('role','group');box.setAttribute('aria-label','Thought starters');
+    function paint(){[].forEach.call(box.querySelectorAll('[data-v]'),function(x){x.setAttribute('aria-pressed',String(ta.value===x.getAttribute('data-v')))})}
+    THOUGHTS[k].forEach(function(v){var b=chip(v);b.setAttribute('data-v',v);b.addEventListener('click',function(){ta.value=v;ta.hidden=false;paint()});box.appendChild(b)});
+    var own=chip('Type my own');own.className='chip own';own.addEventListener('click',function(){ta.hidden=!ta.hidden;if(!ta.hidden)ta.focus()});
+    ta.addEventListener('input',paint);ta.hidden=true;box.appendChild(own);ta.parentNode.insertBefore(box,ta);paint();
+  });
+
+  /* dressing a page after the original code has drawn it */
+  var won=false;
+  function party(){
+    var c=$('confetti'),cols=['#FFC168','#4FE0A8','#5B76FF','#FF8A80','#F6F4EF'];
+    for(var k=0;k<60;k++){var p=el('i');p.style.left=Math.random()*100+'%';p.style.background=cols[k%cols.length];p.style.animationDelay=Math.random()*.8+'s';c.appendChild(p)}
+    setTimeout(function(){c.textContent=''},3600);
+  }
+  function shelf(){
+    var box=$('resBox'),row=el('div','shelf');
+    S.cl.forEach(function(s,c){
+      var d=el('div',s.met?'met':(s.final?'unmet':''));
+      var use=document.createElementNS(NS,'svg');use.setAttribute('class','ic');use.appendChild(document.createElementNS(NS,'use'));
+      use.firstChild.setAttribute('href','#'+['i-never','i-mask','i-speak','i-rule'][c]);
+      d.appendChild(use);d.appendChild(el('span','','Drill '+(c+1)));row.appendChild(d);
+    });
+    box.insertBefore(row,box.firstChild);
+  }
+  function after(){
+    var id=slides[i].id;
+    document.body.classList.toggle('intro',id==='s1');
+    if(id==='sEvidence'){
+      shelf();
+      if(allMet()&&!won){won=true;party();play('win',.2)}
+    }
+    refresh();
+  }
+
+  /* locking: Next stays greyed out, and the page's own message says why */
+  var flips=[].slice.call(document.querySelectorAll('.flip')),flipped=[];
+  function unseen(sl){return [].filter.call(sl.querySelectorAll('.tab'),function(t){return !t.classList.contains('seen')}).length}
+  var LOCKS={
+    s2:function(){var c=0;for(var k=0;k<flips.length;k++)if(flipped[k])c++;return c<flips.length?'Flip all the cards ('+c+' of '+flips.length+').':''},
+    s3:function(){var c=unseen($('s3'));return c?'Open all the tabs. '+c+' to go.':''}
+  };
+  var shown=false,msgBox=null;
+  function refresh(){
+    if(!shown)return;
+    var sl=slides[i],g=sl.getAttribute('data-gate'),msg='';
+    msgBox=null;
+    [].forEach.call(sl.querySelectorAll('.tab[aria-selected="true"]'),function(t){t.classList.add('seen')});
+    if(g){msg=gates[g]();msgBox=$(gateEl[g])}
+    else if(LOCKS[sl.id]){msg=LOCKS[sl.id]();msgBox=$('lk-'+sl.id)}
+    if(msgBox&&msgBox.textContent!==msg)msgBox.textContent=msg;
+    var lock=!!msg&&i!==total-1;
+    next.disabled=lock;
+    pos.textContent=(i+1)+' / '+total+(lock?' · Finish the task to continue':'');
+    /* on the drill pages the note would cover the answers, so the message stays under the chat */
+    var why=$('why');why.hidden=!lock||sl.classList.contains('drill');if(lock&&why.textContent!==msg)why.textContent=msg;
+    S.cl.forEach(function(s,c){
+      var li=$('track').children[c],cls=s.met?'met':(i===4+c?'cur':(s.final?'unmet':''));
+      var label='Drill '+(c+1)+': '+(s.met?'met':(s.final?'not met yet':'not done'));
+      if(li.className!==cls)li.className=cls;
+      if(li.lastChild.textContent!==label)li.lastChild.textContent=label;
+    });
+  }
+  $('why').addEventListener('click',function(){if(msgBox)msgBox.scrollIntoView({block:'center'})});
+  $('startBtn').addEventListener('click',function(){show(1);play('next')});
+  flips.forEach(function(f,k){f.addEventListener('click',function(){f.setAttribute('aria-pressed',String(f.getAttribute('aria-pressed')!=='true'));flipped[k]=true;play('flip')})});
+  document.addEventListener('click',function(){started=true},true);
+  document.addEventListener('keydown',function(e){started=true;if(e.key==='ArrowRight'&&next.disabled&&!/input|select|textarea|button/i.test(e.target.tagName))play('lock')});
+  document.addEventListener('click',function(e){
+    var t=e.target.closest?e.target.closest('button,input[type=checkbox]'):null;if(!t)return;
+    if(t===next)play('next');
+    else if(t===back)play('back');
+    else if(t.id==='copyBtn')play('copy');
+    else if(t.type==='checkbox')play('stamp');
+    else if(!t.parentNode||t.parentNode.classList.contains('ctl'))play('reveal');
+    else if(t.classList.contains('opt')||t.classList.contains('chip')||t.classList.contains('tab')||t.parentNode.id==='laneBox')play('tap');
+  });
+  /* these run after the original handlers, so the lock always reflects the latest answer */
+  ['click','input','change','focusin'].forEach(function(name){document.addEventListener(name,refresh)});
+  shown=true;
 
   var h=parseInt((location.hash||'').replace('#',''),10);
   show(isNaN(h)||h>4?0:h-1,false);
